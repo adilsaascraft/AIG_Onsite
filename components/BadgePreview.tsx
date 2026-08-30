@@ -1,173 +1,259 @@
 'use client'
 
-import React from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { QRCodeCanvas } from 'qrcode.react'
-import { BadgeRecord } from '@/types/badgePrinting'
+
+import type { BadgeRecord } from '@/types/badgePrinting'
+import type { BadgePrintLayoutValues } from '@/store/badgePrintStore'
+
+import {
+  NAME_FONT_MAX_PX,
+  NAME_FONT_MIN_PX,
+  NAME_FONT_WEIGHT,
+  REG_NUM_FONT_MAX_PX,
+  REG_NUM_FONT_MIN_PX,
+  REG_NUM_FONT_WEIGHT,
+  inchesToPx,
+  computePreviewScale,
+} from '@/lib/badgeLayout'
+
+import { useAutoFitFontSize } from '@/hooks/useAutoFitFontSize'
 
 interface Props {
   attendee: BadgeRecord | null
-
-  // QR
-  qrSize: number
-  qrX: number
-  qrY: number
-
-  // Name
-  nameSize: number
-  nameWeight: number
-  nameWidth: number
-  nameX: number
-  nameY: number
-
-  printRef: React.RefObject<HTMLDivElement | null>
+  settings: BadgePrintLayoutValues
 }
 
-export function BadgePreview({
-  attendee,
-  printRef,
+export function BadgePreview({ attendee, settings }: Props) {
+  const stageRef = useRef<HTMLDivElement | null>(null)
 
-  qrSize,
-  qrX,
-  qrY,
+  const [scale, setScale] = useState(1)
 
-  nameSize,
-  nameWeight,
-  nameWidth,
-  nameX,
-  nameY,
-}: Props) {
+  const badgeWidthPx = inchesToPx(settings.badgeWidthIn)
+  const badgeHeightPx = inchesToPx(settings.badgeHeightIn)
+
+  const displayName = useMemo(
+    () => [attendee?.prefix, attendee?.name].filter(Boolean).join(' '),
+    [attendee?.prefix, attendee?.name],
+  )
+
+  const nameFit = useAutoFitFontSize({
+    text: displayName,
+    maxFontSize: NAME_FONT_MAX_PX,
+    minFontSize: NAME_FONT_MIN_PX,
+    boxWidth: settings.nameWidth,
+    boxHeight: settings.nameHeight,
+  })
+
+  const regNumFit = useAutoFitFontSize({
+    text: attendee?.regNum ?? '',
+    maxFontSize: REG_NUM_FONT_MAX_PX,
+    minFontSize: REG_NUM_FONT_MIN_PX,
+    boxWidth: settings.regNumWidth,
+    boxHeight: settings.regNumHeight,
+  })
+
+  useEffect(() => {
+    const element = stageRef.current
+
+    if (!element) return
+
+    const updateScale = () => {
+      const rect = element.getBoundingClientRect()
+
+      const nextScale = computePreviewScale(
+        rect.width,
+        rect.height,
+        badgeWidthPx,
+        badgeHeightPx,
+      )
+
+      setScale(nextScale)
+    }
+
+    updateScale()
+
+    const observer = new ResizeObserver(updateScale)
+
+    observer.observe(element)
+
+    return () => observer.disconnect()
+  }, [badgeWidthPx, badgeHeightPx])
+
   if (!attendee) return null
+
+  const scaledWidth = badgeWidthPx * scale
+  const scaledHeight = badgeHeightPx * scale
 
   return (
     <div className="w-full rounded-lg border bg-card p-3 sm:p-4">
-      {/* Header */}
+      {/* ======================================================
+          HEADER
+      ====================================================== */}
+
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-lg font-bold">Live Badge Preview</h2>
 
           <p className="text-sm text-muted-foreground">
-            QR and Name will be printed only inside the center printable area.
+            This preview uses the saved badge layout settings.
           </p>
         </div>
 
         <div className="w-fit rounded-md border px-3 py-1 text-xs font-medium">
-          4 × 6 inch
+          {settings.badgeWidthIn} × {settings.badgeHeightIn} inch
         </div>
       </div>
 
-      {/* Preview Container */}
-      <div className="overflow-x-auto">
-        <div className="flex justify-center py-2 sm:py-4">
-          {/* Responsive Scale Wrapper */}
+      {/* ======================================================
+          PREVIEW STAGE
+      ====================================================== */}
+
+      <div
+        ref={stageRef}
+        className="flex w-full items-center justify-center overflow-auto rounded-lg bg-slate-100 p-4 sm:p-6"
+        style={{
+          minHeight: Math.min(badgeHeightPx + 48, 720),
+        }}
+      >
+        {/* ====================================================
+            OUTER SIZING BOX
+
+            Reserves the scaled visual space so the badge does
+            not collapse after transform scaling.
+        ==================================================== */}
+
+        <div
+          className="relative shrink-0"
+          style={{
+            width: scaledWidth,
+            height: scaledHeight,
+          }}
+        >
+          {/* ==================================================
+              VISUAL SCALE WRAPPER
+
+              The badge itself remains at its real CSS size.
+
+              Only this wrapper is scaled for screen preview.
+          ================================================== */}
+
           <div
-            className="
-              origin-top
-              scale-[0.72]
-              xs:scale-[0.8]
-              sm:scale-100
-            "
+            className="absolute left-0 top-0"
+            style={{
+              width: badgeWidthPx,
+              height: badgeHeightPx,
+              transform: `scale(${scale})`,
+              transformOrigin: 'top left',
+            }}
           >
+            {/* ==================================================
+                ACTUAL BADGE
+
+                Same dimensions and positioning model as
+                BadgePrintLayout.tsx.
+            ================================================== */}
+
             <div
-              ref={printRef}
               className="relative bg-white shadow-lg"
               style={{
-                width: '4in',
-                height: '6in',
-                minWidth: '4in',
+                width: `${settings.badgeWidthIn}in`,
+                height: `${settings.badgeHeightIn}in`,
+                overflow: 'hidden',
                 border: '1px solid #d1d5db',
               }}
             >
-              {/* =============================================== */}
-              {/* TOP PRE-PRINTED AREA */}
-              {/* =============================================== */}
+              {/* =================================================
+                  QR CODE
+              ================================================= */}
 
               <div
-                className="absolute left-0 top-0 flex items-center justify-center border-b bg-slate-100 text-xs text-slate-500"
                 style={{
-                  width: '100%',
-                  height: '30%',
+                  position: 'absolute',
+                  left: `calc(50% + ${settings.qrX}px)`,
+                  top: `calc(50% + ${settings.qrY}px)`,
+                  width: settings.qrSize,
+                  height: settings.qrSize,
+                  transform: 'translate(-50%, -50%)',
                 }}
               >
-                Pre-Printed Banner Area
+                <QRCodeCanvas value={attendee.regNum} size={settings.qrSize} />
               </div>
 
-              {/* =============================================== */}
-              {/* PRINTABLE AREA */}
-              {/* =============================================== */}
+              {/* =================================================
+                  NAME
+              ================================================= */}
 
               <div
-                className="absolute left-0"
+                ref={nameFit.ref}
                 style={{
-                  top: '30%',
-                  width: '100%',
-                  height: '50%',
+                  position: 'absolute',
+
+                  left: `calc(50% + ${settings.nameX}px)`,
+                  top: `calc(50% + ${settings.nameY}px)`,
+
+                  transform: 'translate(-50%, -50%)',
+
+                  width: settings.nameWidth,
+                  maxWidth: settings.nameWidth,
+
+                  height: settings.nameHeight,
+                  maxHeight: settings.nameHeight,
+
+                  fontSize: nameFit.fontSize,
+                  fontWeight: NAME_FONT_WEIGHT,
+
+                  lineHeight: 1.15,
+
+                  overflow: 'hidden',
+
+                  whiteSpace: 'normal',
+                  overflowWrap: 'break-word',
+                  wordBreak: 'break-word',
+
+                  textAlign: 'center',
                 }}
               >
-                <div className="absolute inset-0 border-2 border-dashed border-green-300 bg-green-50/30">
-                  <div className="absolute left-2 top-2 text-xs font-medium text-green-700">
-                    Printable Area
-                  </div>
-                </div>
-
-                {/* =========================================== */}
-                {/* QR CODE */}
-                {/* =========================================== */}
-
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: `calc(50% + ${qrX}px)`,
-                    top: `calc(50% + ${qrY}px)`,
-                    transform: 'translate(-50%, -50%)',
-                    zIndex: 20,
-                  }}
-                >
-                  <QRCodeCanvas value={attendee.regNum} size={qrSize} />
-                </div>
-
-                {/* =========================================== */}
-                {/* NAME */}
-                {/* =========================================== */}
-
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: `calc(50% + ${nameX}px)`,
-                    top: `calc(50% + ${nameY}px)`,
-                    transform: 'translate(-50%, -50%)',
-
-                    fontSize: `${nameSize}px`,
-                    fontWeight: nameWeight,
-
-                    width: `${nameWidth}px`,
-                    maxWidth: `${nameWidth}px`,
-
-                    lineHeight: 1.15,
-
-                    whiteSpace: 'normal',
-                    overflowWrap: 'break-word',
-                    wordBreak: 'break-word',
-
-                    textAlign: 'center',
-                    zIndex: 20,
-                  }}
-                >
-                  {[attendee.prefix, attendee.name].filter(Boolean).join(' ')}
-                </div>
+                {displayName}
               </div>
 
-              {/* =============================================== */}
-              {/* BOTTOM PRE-PRINTED AREA */}
-              {/* =============================================== */}
+              {/* =================================================
+                  REGISTRATION NUMBER
+              ================================================= */}
 
               <div
-                className="absolute bottom-0 left-0 flex items-center justify-center border-t bg-slate-100 text-xs text-slate-500"
+                ref={regNumFit.ref}
                 style={{
-                  width: '100%',
-                  height: '20%',
+                  position: 'absolute',
+
+                  left: `calc(50% + ${settings.regNumX}px)`,
+                  top: `calc(50% + ${settings.regNumY}px)`,
+
+                  transform: 'translate(-50%, -50%)',
+
+                  width: settings.regNumWidth,
+                  maxWidth: settings.regNumWidth,
+
+                  height: settings.regNumHeight,
+                  maxHeight: settings.regNumHeight,
+
+                  fontSize: regNumFit.fontSize,
+                  fontWeight: REG_NUM_FONT_WEIGHT,
+
+                  lineHeight: 1.15,
+
+                  overflow: 'hidden',
+
+                  whiteSpace: 'normal',
+                  overflowWrap: 'break-word',
+                  wordBreak: 'break-word',
+
+                  textAlign: 'center',
+
+                  letterSpacing: '0.02em',
                 }}
               >
-                Pre-Printed Badge Profile Area
+                {attendee.regNum}
               </div>
             </div>
           </div>

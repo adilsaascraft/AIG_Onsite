@@ -1,23 +1,33 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useReactToPrint } from 'react-to-print'
 import { Info, Printer } from 'lucide-react'
+
 import { apiClient } from '@/lib/apiClient'
 
 import { SearchBar } from '@/components/SearchBar'
 import { SearchResults } from '@/components/SearchResults'
-import { useBadgePrintStore } from '@/store/badgePrintStore'
-import { BadgePrintLayout } from '@/components/BadgePrintLayout'
+import { BadgeEditor } from '@/components/badge-setting/BadgeEditor'
+
+import type {
+  BadgeDimension,
+  BadgeElementId,
+  BadgeElementPosition,
+  BoxSize,
+} from '@/types/badgeLayout'
 import { BadgePreview } from '@/components/BadgePreview'
 
+import { useBadgePrintStore } from '@/store/badgePrintStore'
+
 import type { BadgeRecord } from '@/types/badgePrinting'
+import type { BadgePrintLayoutValues } from '@/store/badgePrintStore'
+
 import { getCategoryColor } from '@/lib/categoryColors'
 
 export default function BadgePrintPage() {
   const [search, setSearch] = useState('')
-
   const [loading, setLoading] = useState(false)
 
   const [recentPrints, setRecentPrints] = useState<
@@ -32,47 +42,171 @@ export default function BadgePrintPage() {
     null,
   )
 
+  /**
+   * Attendee waiting for the print process.
+   *
+   * We deliberately do NOT call react-to-print immediately after
+   * setSelectedAttendee().
+   *
+   * Flow:
+   *
+   * 1. Update attendee
+   * 2. Render BadgePrintLayout
+   * 3. Let useAutoFitFontSize measure the text
+   * 4. Wait for browser fonts
+   * 5. Force layout/reflow
+   * 6. Open print dialog
+   */
+  const [pendingPrintAttendee, setPendingPrintAttendee] =
+    useState<BadgeRecord | null>(null)
 
-// ======================================================
-// LOAD RECENT PRINTS FROM LOCAL STORAGE
-// ======================================================
+  // ======================================================
+  // BADGE SETTINGS
+  //
+  // IMPORTANT:
+  // Read individual Zustand properties instead of:
+  //
+  //   useBadgePrintStore((state) => ({ ... }))
+  //
+  // This avoids the getSnapshot caching problem.
+  // ======================================================
 
-useEffect(() => {
-  try {
-    const stored = localStorage.getItem('recentPrints')
+  const badgeWidthIn = useBadgePrintStore((state) => state.badgeWidthIn)
 
-    if (stored) {
-      setRecentPrints(JSON.parse(stored))
-    }
-  } catch (error) {
-    console.error('Failed to load recent prints', error)
-  }
-}, [])
+  const badgeHeightIn = useBadgePrintStore((state) => state.badgeHeightIn)
 
+  const qrSize = useBadgePrintStore((state) => state.qrSize)
 
-  
+  const qrX = useBadgePrintStore((state) => state.qrX)
 
-  const {
-    qrSize,
-    qrX,
-    qrY,
+  const qrY = useBadgePrintStore((state) => state.qrY)
 
-    nameFontSize,
-    nameWeight,
-    nameWidth,
+  const nameWidth = useBadgePrintStore((state) => state.nameWidth)
 
-    nameX,
-    nameY,
-  } = useBadgePrintStore()
+  const nameHeight = useBadgePrintStore((state) => state.nameHeight)
 
-  
+  const nameX = useBadgePrintStore((state) => state.nameX)
+
+  const nameY = useBadgePrintStore((state) => state.nameY)
+
+  const regNumWidth = useBadgePrintStore((state) => state.regNumWidth)
+
+  const regNumHeight = useBadgePrintStore((state) => state.regNumHeight)
+
+  const regNumX = useBadgePrintStore((state) => state.regNumX)
+
+  const regNumY = useBadgePrintStore((state) => state.regNumY)
+
+  const handlePrintElementMove = useCallback(
+    (_id: BadgeElementId, _position: BadgeElementPosition) => {
+      // Intentionally empty.
+      // The print-only BadgeEditor is not interactive.
+    },
+    [],
+  )
+
+  const handlePrintElementResize = useCallback(
+    (_id: BadgeElementId, _size: BoxSize) => {
+      // Intentionally empty.
+      // The print-only BadgeEditor is not interactive.
+    },
+    [],
+  )
+
+  const handlePrintDimensionChange = useCallback(
+    (_dimension: BadgeDimension) => {
+      // Intentionally empty.
+      // The print-only BadgeEditor uses the already-saved dimension.
+    },
+    [],
+  )
+
+  /**
+   * Stable settings object.
+   *
+   * This is the exact shape consumed by BadgePreview and
+   * BadgePrintLayout.
+   */
+  const badgeSettings = useMemo<BadgePrintLayoutValues>(
+    () => ({
+      badgeWidthIn,
+      badgeHeightIn,
+
+      qrSize,
+      qrX,
+      qrY,
+
+      nameWidth,
+      nameHeight,
+      nameX,
+      nameY,
+
+      regNumWidth,
+      regNumHeight,
+      regNumX,
+      regNumY,
+    }),
+    [
+      badgeWidthIn,
+      badgeHeightIn,
+
+      qrSize,
+      qrX,
+      qrY,
+
+      nameWidth,
+      nameHeight,
+      nameX,
+      nameY,
+
+      regNumWidth,
+      regNumHeight,
+      regNumX,
+      regNumY,
+    ],
+  )
+
   // ======================================================
   // REFS
   // ======================================================
 
   const scannerRef = useRef<HTMLInputElement>(null)
 
+  /**
+   * This points directly to the actual badge element.
+   *
+   * It must remain in the DOM because BadgePrintLayout uses
+   * useAutoFitFontSize(), which needs real layout measurements.
+   */
   const printRef = useRef<HTMLDivElement>(null)
+
+  // ======================================================
+  // LOAD RECENT PRINTS
+  // ======================================================
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem('recentPrints')
+
+      if (stored) {
+        setRecentPrints(JSON.parse(stored))
+      }
+    } catch (error) {
+      console.error('Failed to load recent prints', error)
+    }
+  }, [])
+
+  // ======================================================
+  // SAVE RECENT PRINTS
+  // ======================================================
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('recentPrints', JSON.stringify(recentPrints))
+    } catch (error) {
+      console.error('Failed to save recent prints', error)
+    }
+  }, [recentPrints])
 
   // ======================================================
   // PRINT
@@ -80,15 +214,145 @@ useEffect(() => {
 
   const handlePrintView = useReactToPrint({
     contentRef: printRef,
+
     documentTitle: 'Badge',
+
+    /**
+     * The physical printed page follows the saved badge
+     * dimensions.
+     */
+    pageStyle: `
+      @page {
+        size: ${badgeWidthIn}in ${badgeHeightIn}in;
+        margin: 0;
+      }
+
+      html,
+      body {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: ${badgeWidthIn}in !important;
+        height: ${badgeHeightIn}in !important;
+        overflow: hidden !important;
+      }
+
+      body {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+
+      * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+    `,
   })
+
+  // ======================================================
+  // PRINT AFTER THE BADGE IS FULLY READY
+  // ======================================================
+
+  useEffect(() => {
+    if (!pendingPrintAttendee) {
+      return
+    }
+
+    let cancelled = false
+
+    const prepareAndPrint = async () => {
+      /**
+       * Wait until browser fonts are ready.
+       *
+       * This is particularly important because the font-fit
+       * calculation depends on actual rendered text dimensions.
+       */
+      if (document.fonts?.ready) {
+        try {
+          await document.fonts.ready
+        } catch {
+          // Font readiness failure should not prevent printing.
+        }
+      }
+
+      /**
+       * Give React/browser enough time to:
+       *
+       * - commit the selected attendee
+       * - run layout effects
+       * - calculate auto-fit font sizes
+       * - perform the resulting layout
+       */
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve()
+          })
+        })
+      })
+
+      if (cancelled) {
+        return
+      }
+
+      const printElement = printRef.current
+
+      if (!printElement) {
+        toast.error('Badge print layout is not ready')
+        setPendingPrintAttendee(null)
+        return
+      }
+
+      /**
+       * Force the browser to calculate the final layout before
+       * react-to-print clones the print DOM.
+       */
+      void printElement.offsetWidth
+      void printElement.offsetHeight
+      void printElement.scrollWidth
+      void printElement.scrollHeight
+
+      /**
+       * One final frame after forced layout.
+       *
+       * This prevents the print clone from capturing an earlier
+       * font/layout state.
+       */
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve()
+        })
+      })
+
+      if (cancelled) {
+        return
+      }
+
+      if (!printRef.current) {
+        toast.error('Badge print layout is not ready')
+        setPendingPrintAttendee(null)
+        return
+      }
+
+      handlePrintView()
+
+      setPendingPrintAttendee(null)
+    }
+
+    void prepareAndPrint()
+
+    return () => {
+      cancelled = true
+    }
+  }, [pendingPrintAttendee, handlePrintView])
 
   // ======================================================
   // SEARCH
   // ======================================================
 
   const handleSearch = useCallback(async () => {
-    if (!search.trim()) return
+    if (!search.trim()) {
+      return
+    }
 
     try {
       setLoading(true)
@@ -117,14 +381,16 @@ useEffect(() => {
   }, [search])
 
   // ======================================================
-  // DEBOUNCE SEARCH
+  // DEBOUNCED SEARCH
   // ======================================================
 
   useEffect(() => {
-    if (search.trim().length < 3) return
+    if (search.trim().length < 3) {
+      return
+    }
 
     const timer = setTimeout(() => {
-      handleSearch()
+      void handleSearch()
     }, 500)
 
     return () => clearTimeout(timer)
@@ -138,6 +404,7 @@ useEffect(() => {
     if (!search.trim()) {
       setAttendees([])
       setSelectedAttendee(null)
+      setPendingPrintAttendee(null)
     }
   }, [search])
 
@@ -149,43 +416,26 @@ useEffect(() => {
     scannerRef.current?.focus()
   }, [])
 
-
-// ======================================================
-// SAVE RECENT PRINTS TO LOCAL STORAGE
-// ======================================================
-
-useEffect(() => {
-  try {
-    localStorage.setItem(
-      'recentPrints',
-      JSON.stringify(recentPrints),
-    )
-  } catch (error) {
-    console.error('Failed to save recent prints', error)
-  }
-}, [recentPrints])
-
-
-  
-
   // ======================================================
   // CTRL + P
   // ======================================================
 
   useEffect(() => {
-    const listener = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault()
+    const listener = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.key.toLowerCase() === 'p') {
+        event.preventDefault()
 
         if (selectedAttendee) {
-          handlePrint(selectedAttendee)
+          void handlePrint(selectedAttendee)
         }
       }
     }
 
     window.addEventListener('keydown', listener)
 
-    return () => window.removeEventListener('keydown', listener)
+    return () => {
+      window.removeEventListener('keydown', listener)
+    }
   }, [selectedAttendee])
 
   // ======================================================
@@ -196,8 +446,9 @@ useEffect(() => {
     try {
       setPrintingId(attendee._id)
 
-      setSelectedAttendee(attendee)
-
+      /**
+       * Tell backend that this badge is being printed.
+       */
       const data = await apiClient(
         `${process.env.NEXT_PUBLIC_API_URL}/api/onsite/badges/print/${attendee._id}`,
         {
@@ -207,56 +458,58 @@ useEffect(() => {
 
       if (!data.success) {
         toast.error(data.message || 'Print failed')
+
         return
       }
 
-      handlePrintView()
+      // ==================================================
+      // CREATE UPDATED ATTENDEE
+      // ==================================================
 
-      setAttendees((prev) =>
-        prev.map((row) =>
-          row._id === attendee._id
-            ? {
-                ...row,
-                badgePrinted: true,
-                printCount: row.printCount + 1,
-                lastPrintedAt: new Date().toISOString(),
-              }
-            : row,
-        ),
-      )
+      const printedAt = new Date().toISOString()
 
-      setSelectedAttendee({
+      const updatedAttendee: BadgeRecord = {
         ...attendee,
         badgePrinted: true,
         printCount: attendee.printCount + 1,
-        lastPrintedAt: new Date().toISOString(),
-      })
+        lastPrintedAt: printedAt,
+      }
 
-      toast.success('Badge printed successfully')
+      // ==================================================
+      // UPDATE SEARCH RESULTS
+      // ==================================================
+
+      setAttendees((prev) =>
+        prev.map((row) => (row._id === attendee._id ? updatedAttendee : row)),
+      )
+
+      // ==================================================
+      // IMPORTANT
+      //
+      // Do NOT call handlePrintView() here.
+      //
+      // First render the attendee into BadgePrintLayout.
+      // The effect above will print after the badge is ready.
+      // ==================================================
+
+      setSelectedAttendee(updatedAttendee)
+      setPendingPrintAttendee(updatedAttendee)
+
+      // ==================================================
+      // RECENT PRINTS
+      // ==================================================
 
       setRecentPrints((prev) =>
         [
           {
-            ...attendee,
-            printedAt: new Date().toISOString(),
+            ...updatedAttendee,
+            printedAt,
           },
           ...prev,
         ].slice(0, 3),
       )
 
-      setSearch('')
-
-      setAttendees([])
-
-      setSelectedAttendee(null)
-
-      setTimeout(() => {
-      
-
-        scannerRef.current?.focus()
-
-        
-      }, 1000)
+      toast.success('Badge ready to print')
     } catch (error: any) {
       toast.error(error?.message || 'Print failed')
     } finally {
@@ -269,6 +522,7 @@ useEffect(() => {
       {/* ======================================================
           HEADER
       ====================================================== */}
+
       <div>
         <h1 className="text-2xl font-bold md:text-3xl">Badge Printing</h1>
 
@@ -276,9 +530,11 @@ useEffect(() => {
           Search by Reg No, Mobile, Email or Name
         </p>
       </div>
+
       {/* ======================================================
           SEARCH
       ====================================================== */}
+
       <SearchBar
         ref={scannerRef}
         search={search}
@@ -286,21 +542,30 @@ useEffect(() => {
         onSearch={handleSearch}
         onChange={setSearch}
       />
+
       {/* ======================================================
           RESULTS
       ====================================================== */}
+
       <SearchResults
         rows={attendees}
         printingId={printingId}
         onSelect={setSelectedAttendee}
         onPrint={handlePrint}
       />
-      {/* OPERATOR GUIDE */}
+
+      {/* ======================================================
+          OPERATOR GUIDE + RECENT PRINTS
+      ====================================================== */}
+
       {!selectedAttendee && (
         <div className="grid gap-5 lg:grid-cols-2">
-          {/* OPERATOR GUIDE */}
+          {/* ==================================================
+              OPERATOR GUIDE
+          ================================================== */}
+
           <div className="overflow-hidden rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-white to-sky-100 shadow-lg shadow-sky-100">
-            <div className="border-b border-sky-200 bg-white/60 backdrop-blur-sm p-5">
+            <div className="border-b border-sky-200 bg-white/60 p-5 backdrop-blur-sm">
               <div className="flex items-center gap-3">
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-100">
                   <Info className="h-5 w-5 text-sky-700" />
@@ -357,7 +622,10 @@ useEffect(() => {
             </div>
           </div>
 
-          {/* RECENT PRINTS */}
+          {/* ==================================================
+              RECENT PRINTS
+          ================================================== */}
+
           <div className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-lg shadow-sky-100">
             <div className="border-b border-sky-100 bg-gradient-to-r from-sky-50 to-white p-5">
               <h3 className="font-bold text-slate-900">
@@ -375,121 +643,94 @@ useEffect(() => {
                   No badges printed yet
                 </div>
               ) : (
-                <div className="divide-y divide-sky-100">
-                  
-                  <div className="space-y-3 p-4">
-                    {recentPrints.map((item) => (
-                      <div
-                        key={`${item._id}-${item.printedAt}`}
-                        className="
-        group
-        relative
-        overflow-hidden
-        rounded-xl
-        border
-        border-sky-200
-        bg-gradient-to-br
-        from-white
-        via-sky-50/30
-        to-sky-100/40
-        p-4
-        shadow-sm
-        transition-all
-        duration-300
-        hover:-translate-y-0.5
-        hover:border-sky-300
-        hover:shadow-lg
-      "
-                      >
-                        {/* Accent Bar */}
-                        <div className="absolute left-0 top-0 h-full w-1 bg-gradient-to-b from-sky-500 to-sky-700" />
+                <div className="space-y-3 p-4">
+                  {recentPrints.map((item) => (
+                    <div
+                      key={`${item._id}-${item.printedAt}`}
+                      className="group relative overflow-hidden rounded-xl border border-sky-200 bg-gradient-to-br from-white via-sky-50/30 to-sky-100/40 p-4 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-sky-300 hover:shadow-lg"
+                    >
+                      <div className="absolute left-0 top-0 h-full w-1 bg-gradient-to-b from-sky-500 to-sky-700" />
 
-                        {/* Header */}
-                        <div className="mb-3 flex items-start justify-between gap-3">
-                          <div>
-                            <h4 className="font-semibold text-slate-900">
-                              {item.prefix} {item.name}
-                            </h4>
+                      <div className="mb-3 flex items-start justify-between gap-3">
+                        <div>
+                          <h4 className="font-semibold text-slate-900">
+                            {item.prefix} {item.name}
+                          </h4>
 
-                            <p className="text-xs text-slate-500">
-                              Recently Printed Badge
-                            </p>
-                          </div>
-
-                          <div className="rounded-full bg-sky-100 px-3 py-1 text-xs font-medium text-sky-700">
-                            {new Date(item.printedAt).toLocaleTimeString(
-                              'en-IN',
-                              {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              },
-                            )}
-                          </div>
+                          <p className="text-xs text-slate-500">
+                            Recently Printed Badge
+                          </p>
                         </div>
 
-                        {/* Details */}
-                        <div className="space-y-2 text-sm">
-                          <div className="flex gap-2">
-                            <span className="min-w-[95px] font-medium text-slate-500">
-                              Reg. Num:
-                            </span>
-
-                            <span className="font-semibold text-slate-900">
-                              {item.regNum}
-                            </span>
-                          </div>
-
-                          <div className="flex gap-2">
-                            <span className="min-w-[95px] font-medium text-slate-500">
-                              Name:
-                            </span>
-
-                            <span className="text-slate-800">
-                              {item.prefix} {item.name}
-                            </span>
-                          </div>
-
-                          <div className="flex gap-2">
-                            <span className="min-w-[95px] font-medium text-slate-500">
-                              Profile:
-                            </span>
-
-                            <span
-                              className="inline-flex rounded-md px-2 py-0.5 text-xs font-semibold text-white"
-                              style={{
-                                backgroundColor: getCategoryColor(
-                                  item.badgeProfileName,
-                                ),
-                              }}
-                            >
-                              {item.badgeProfileName}
-                            </span>
-                          </div>
-
-                          <div className="flex gap-2">
-                            <span className="min-w-[95px] font-medium text-slate-500">
-                              Email:
-                            </span>
-
-                            <span className="break-all text-slate-800">
-                              {item.email}
-                            </span>
-                          </div>
-
-                          <div className="flex gap-2">
-                            <span className="min-w-[95px] font-medium text-slate-500">
-                              Mobile:
-                            </span>
-
-                            <span className="text-slate-800">
-                              {item.mobile}
-                            </span>
-                          </div>
+                        <div className="rounded-full bg-sky-100 px-3 py-1 text-xs font-medium text-sky-700">
+                          {new Date(item.printedAt).toLocaleTimeString(
+                            'en-IN',
+                            {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            },
+                          )}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                  
+
+                      <div className="space-y-2 text-sm">
+                        <div className="flex gap-2">
+                          <span className="min-w-[95px] font-medium text-slate-500">
+                            Reg. Num:
+                          </span>
+
+                          <span className="font-semibold text-slate-900">
+                            {item.regNum}
+                          </span>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <span className="min-w-[95px] font-medium text-slate-500">
+                            Name:
+                          </span>
+
+                          <span className="text-slate-800">
+                            {item.prefix} {item.name}
+                          </span>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <span className="min-w-[95px] font-medium text-slate-500">
+                            Profile:
+                          </span>
+
+                          <span
+                            className="inline-flex rounded-md px-2 py-0.5 text-xs font-semibold text-white"
+                            style={{
+                              backgroundColor: getCategoryColor(
+                                item.badgeProfileName,
+                              ),
+                            }}
+                          >
+                            {item.badgeProfileName}
+                          </span>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <span className="min-w-[95px] font-medium text-slate-500">
+                            Email:
+                          </span>
+
+                          <span className="break-all text-slate-800">
+                            {item.email}
+                          </span>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <span className="min-w-[95px] font-medium text-slate-500">
+                            Mobile:
+                          </span>
+
+                          <span className="text-slate-800">{item.mobile}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -498,41 +739,51 @@ useEffect(() => {
       )}
 
       {/* ======================================================
-          SETTINGS + PREVIEW
+          LIVE PREVIEW
+          
+          This is your already-working preview.
+          
+          DO NOT change its rendering.
       ====================================================== */}
+
       {selectedAttendee && (
         <div className="flex justify-center">
-          {selectedAttendee && (
-            <div className="flex justify-center">
-              <BadgePreview
-                attendee={selectedAttendee}
-                printRef={printRef as RefObject<HTMLDivElement>}
-                qrSize={qrSize}
-                qrX={qrX}
-                qrY={qrY}
-                nameSize={nameFontSize}
-                nameWeight={nameWeight}
-                nameWidth={nameWidth}
-                nameX={nameX}
-                nameY={nameY}
-              />
-            </div>
-          )}
+          <BadgePreview attendee={selectedAttendee} settings={badgeSettings} />
         </div>
       )}
+
+      {/* ======================================================
+          ACTUAL PRINT TARGET
+          
+          IMPORTANT:
+          
+          The wrapper is NOT display:none.
+          
+          BadgePrintLayout remains measurable so
+          useAutoFitFontSize() can calculate the exact font size.
+          
+          It is moved far outside the visible viewport instead.
+      ====================================================== */}
+
       {selectedAttendee && (
-        <div className="hidden">
-          <BadgePrintLayout
-            ref={printRef}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: '-10000px',
+            top: 0,
+            width: `${badgeSettings.badgeWidthIn}in`,
+            overflow: 'visible',
+            pointerEvents: 'none',
+          }}
+        >
+          <BadgeEditor
             attendee={selectedAttendee}
-            qrSize={qrSize}
-            qrX={qrX}
-            qrY={qrY}
-            nameSize={nameFontSize}
-            nameWeight={nameWeight}
-            nameWidth={nameWidth}
-            nameX={nameX}
-            nameY={nameY}
+            settings={badgeSettings}
+            onElementMove={handlePrintElementMove}
+            onElementResize={handlePrintElementResize}
+            onDimensionChange={handlePrintDimensionChange}
+            printRef={printRef}
           />
         </div>
       )}

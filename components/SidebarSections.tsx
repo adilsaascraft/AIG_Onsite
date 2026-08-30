@@ -26,7 +26,7 @@ const sideTabs: SideTab[] = [
     subtabs: [
       { name: 'Summary', icon: FileText },
       { name: 'Print Badges', icon: Users },
-      { name: 'QR Setting', icon: Users },
+      { name: 'Badge Setting', icon: Users },
     ],
   },
   {
