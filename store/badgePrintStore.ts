@@ -1,124 +1,130 @@
+import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
 import {
-  DEFAULT_BADGE_DIMENSION,
   computeDefaultElementLayout,
+  layoutsEqual,
+  pickLayout,
+  sanitizeLayout,
 } from '@/lib/badgeLayout'
+import type { BadgePrintLayoutValues } from '@/types/badgeLayout'
+
+export type { BadgePrintLayoutValues } from '@/types/badgeLayout'
 
 // ========================================================
-// LAYOUT VALUES (persisted)
+// PERSISTED BADGE LAYOUT
 //
-// The persisted store contains only the last explicitly saved
-// badge layout. The editor page works with a separate draft copy
-// and writes that draft here only when Save is clicked.
-//
-// Reset writes the default layout back to the persisted store so
-// a hard refresh after Reset always starts from the default layout.
+// Saved layout lives in localStorage (key below) and survives refreshes,
+// restarts and browser sessions until the browser's local storage is
+// cleared. Editor pages work on a draft copy and call `saveSettings`
+// only when the operator clicks "Save".
 // ========================================================
 
-export interface BadgePrintLayoutValues {
-  // Selected physical badge size
-  badgeWidthIn: number
-  badgeHeightIn: number
+export const BADGE_SETTINGS_STORAGE_KEY = 'badge-print-settings'
 
-  // QR — square, position is its center
-  qrSize: number
-  qrX: number
-  qrY: number
+export const defaultBadgePrintSettings: BadgePrintLayoutValues =
+  computeDefaultElementLayout()
 
-  // Name — resizable box, position is its center; font auto-fits inside it
-  nameWidth: number
-  nameHeight: number
-  nameX: number
-  nameY: number
-
-  // Registration number — resizable box, position is its center
-  regNumWidth: number
-  regNumHeight: number
-  regNumX: number
-  regNumY: number
-}
-
-export interface BadgePrintSettings extends BadgePrintLayoutValues {
-  setSettings: (data: Partial<BadgePrintLayoutValues>) => void
+interface BadgePrintState extends BadgePrintLayoutValues {
+  /** Sanitize + persist a layout. Returns what was actually stored. */
+  saveSettings: (data: BadgePrintLayoutValues) => BadgePrintLayoutValues
+  /** Back to the default layout (persisted immediately). */
   resetSettings: () => void
 }
 
-export const defaultBadgePrintSettings: BadgePrintLayoutValues = {
-  badgeWidthIn: DEFAULT_BADGE_DIMENSION.widthIn,
-  badgeHeightIn: DEFAULT_BADGE_DIMENSION.heightIn,
-
-  ...computeDefaultElementLayout(DEFAULT_BADGE_DIMENSION),
-}
-
-export const useBadgePrintStore = create<BadgePrintSettings>()(
-  persist(
+export const useBadgePrintStore = create<BadgePrintState>()(
+  persist<BadgePrintState, [], [], BadgePrintLayoutValues>(
     (set) => ({
       ...defaultBadgePrintSettings,
 
-      // Save the supplied layout into the Zustand store.
-      // Because this store uses persist(), the resulting state is
-      // automatically written to localStorage.
-      setSettings: (data) =>
-        set((state) => ({
-          ...state,
-          ...data,
-        })),
+      saveSettings: (data) => {
+        const next = sanitizeLayout(data)
+        set(next)
+        return next
+      },
 
-      // Reset BOTH the in-memory store and the persisted value.
-      //
-      // This is important:
-      //
-      // Reset
-      //   ↓
-      // Zustand = default
-      //   ↓
-      // persist middleware
-      //   ↓
-      // localStorage = default
-      //   ↓
-      // Hard refresh
-      //   ↓
-      // default layout
-      resetSettings: () =>
-        set({
-          ...defaultBadgePrintSettings,
-        }),
+      resetSettings: () => set({ ...defaultBadgePrintSettings }),
     }),
     {
-      name: 'badge-print-settings',
+      name: BADGE_SETTINGS_STORAGE_KEY,
 
-      // v4:
-      // Reset now intentionally replaces the persisted layout with
-      // the default layout. Existing persisted layouts are still
-      // merged with the current defaults during migration so missing
-      // fields cannot produce an invalid layout.
-      version: 4,
+      // v5: badge size selection was removed (fixed 4 x 6 in).
+      // Older versions stored a width/height; if the saved badge was not
+      // 4 x 6 its coordinates are meaningless here, so defaults are used.
+      version: 5,
+      migrate: (persisted) => {
+        const old = (persisted ?? {}) as Record<string, unknown>
+        const wasOtherSize =
+          (typeof old.badgeWidthIn === 'number' && old.badgeWidthIn !== 4) ||
+          (typeof old.badgeHeightIn === 'number' && old.badgeHeightIn !== 6)
+        return wasOtherSize
+          ? { ...defaultBadgePrintSettings }
+          : sanitizeLayout(old)
+      },
 
-      migrate: (persistedState) => ({
-        ...defaultBadgePrintSettings,
-        ...(persistedState as Partial<BadgePrintLayoutValues>),
-      }),
+      // Only layout values are persisted (never functions).
+      partialize: (state) => pickLayout(state),
 
-      partialize: (state) => ({
-        badgeWidthIn: state.badgeWidthIn,
-        badgeHeightIn: state.badgeHeightIn,
-
-        qrSize: state.qrSize,
-        qrX: state.qrX,
-        qrY: state.qrY,
-
-        nameWidth: state.nameWidth,
-        nameHeight: state.nameHeight,
-        nameX: state.nameX,
-        nameY: state.nameY,
-
-        regNumWidth: state.regNumWidth,
-        regNumHeight: state.regNumHeight,
-        regNumX: state.regNumX,
-        regNumY: state.regNumY,
+      // Persisted data can never put the store in an invalid state.
+      merge: (persisted, current) => ({
+        ...current,
+        ...sanitizeLayout(
+          persisted as Partial<Record<keyof BadgePrintLayoutValues, unknown>>,
+        ),
       }),
     },
   ),
 )
+
+export function selectLayout(state: BadgePrintState): BadgePrintLayoutValues {
+  return pickLayout(state)
+}
+
+/** Reads what is REALLY in localStorage right now (used to verify Save). */
+export function readPersistedLayout(): BadgePrintLayoutValues | null {
+  try {
+    const raw = window.localStorage.getItem(BADGE_SETTINGS_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { state?: Record<string, unknown> }
+    return parsed?.state ? sanitizeLayout(parsed.state) : null
+  } catch {
+    return null
+  }
+}
+
+export function isLayoutPersisted(expected: BadgePrintLayoutValues): boolean {
+  const stored = readPersistedLayout()
+  return !!stored && layoutsEqual(stored, expected)
+}
+
+/**
+ * True once the persisted layout has been loaded from localStorage.
+ * Also keeps multiple browser tabs in sync (e.g. settings saved in one tab
+ * are immediately used by the print tab).
+ */
+export function useBadgeSettingsHydrated(): boolean {
+  const [hydrated, setHydrated] = useState(false)
+
+  useEffect(() => {
+    if (useBadgePrintStore.persist.hasHydrated()) {
+      setHydrated(true)
+      return
+    }
+    return useBadgePrintStore.persist.onFinishHydration(() =>
+      setHydrated(true),
+    )
+  }, [])
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === BADGE_SETTINGS_STORAGE_KEY) {
+        void useBadgePrintStore.persist.rehydrate()
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  return hydrated
+}

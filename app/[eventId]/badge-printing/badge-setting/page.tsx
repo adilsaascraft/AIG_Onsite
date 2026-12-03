@@ -1,135 +1,86 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useReactToPrint } from 'react-to-print'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 
 import { BadgeEditor } from '@/components/badge-setting/BadgeEditor'
+import { BadgePrintLayout } from '@/components/badge-setting/BadgePrintLayout'
 
 import {
   defaultBadgePrintSettings,
+  isLayoutPersisted,
+  selectLayout,
   useBadgePrintStore,
-  type BadgePrintLayoutValues,
+  useBadgeSettingsHydrated,
 } from '@/store/badgePrintStore'
-import { rescaleLayoutForDimension } from '@/lib/badgeLayout'
+import { BADGE_PRINT_PAGE_STYLE, waitForBadgeReady } from '@/lib/badgePrint'
+import { layoutsEqual } from '@/lib/badgeLayout'
 import type {
-  BadgeDimension,
   BadgeElementId,
   BadgeElementPosition,
+  BadgePrintLayoutValues,
   BoxSize,
 } from '@/types/badgeLayout'
 
-export default function QrSettingPage() {
-  const settings = useBadgePrintStore()
+export default function BadgeSettingPage() {
+  const hydrated = useBadgeSettingsHydrated()
 
-  const [saving, setSaving] = useState(false)
-  const [resetting, setResetting] = useState(false)
-  const [hydrated, setHydrated] = useState(
-    useBadgePrintStore.persist.hasHydrated(),
+  // Last SAVED layout (persisted in localStorage by zustand).
+  const savedLayout = useBadgePrintStore(useShallow(selectLayout))
+  const saveSettings = useBadgePrintStore((state) => state.saveSettings)
+
+  // Draft = what the operator is editing. Only Save writes it to storage.
+  const [draft, setDraft] = useState<BadgePrintLayoutValues>(
+    defaultBadgePrintSettings,
   )
+  const [draftReady, setDraftReady] = useState(false)
+  const [saving, setSaving] = useState(false)
 
-  const [editorInstanceKey, setEditorInstanceKey] = useState(0)
-
-  const printRef = useRef<HTMLDivElement>(null)
-
-  const [previewName, setPreviewName] = useState('S Mohan AIG Hospital Demo Badge Name')
+  const [previewName, setPreviewName] = useState(
+    'S Mohan AIG Hospital Demo Badge Name',
+  )
   const [previewPrefix, setPreviewPrefix] = useState('Dr.')
   const [previewRegNum, setPreviewRegNum] = useState('AIGBDM-0001')
 
-  // ======================================================
-  // ZUSTAND PERSIST HYDRATION
-  //
-  // The editor should not be treated as authoritative until
-  // the persisted localStorage state has been hydrated.
-  // ======================================================
+  const testPrintRef = useRef<HTMLDivElement>(null)
 
+  // Load the saved layout into the draft once storage has hydrated.
   useEffect(() => {
-    if (useBadgePrintStore.persist.hasHydrated()) {
-      setHydrated(true)
-      return
+    if (!hydrated || draftReady) return
+    setDraft(selectLayout(useBadgePrintStore.getState()))
+    setDraftReady(true)
+  }, [hydrated, draftReady])
+
+  const isDirty = useMemo(
+    () => draftReady && !layoutsEqual(draft, savedLayout),
+    [draft, savedLayout, draftReady],
+  )
+
+  // Warn before leaving with unsaved changes.
+  useEffect(() => {
+    if (!isDirty) return
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
     }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [isDirty])
 
-    const unsubscribe =
-      useBadgePrintStore.persist.onFinishHydration(() => {
-        setHydrated(true)
-      })
-
-    return unsubscribe
-  }, [])
-
-  // ======================================================
-  // DRAFT SETTINGS
-  //
-  // The draft is independent from the persisted store.
-  //
-  // Drag / resize / dimension changes:
-  //     draft only
-  //
-  // Save:
-  //     draft -> Zustand -> localStorage
-  //
-  // Reset:
-  //     default -> draft
-  //     default -> Zustand -> localStorage
-  // ======================================================
-
-  const [draftSettings, setDraftSettings] =
-    useState<BadgePrintLayoutValues>(defaultBadgePrintSettings)
-
-  useEffect(() => {
-    if (!hydrated) return
-
-    const state = useBadgePrintStore.getState()
-
-    setDraftSettings({
-      badgeWidthIn: state.badgeWidthIn,
-      badgeHeightIn: state.badgeHeightIn,
-
-      qrSize: state.qrSize,
-      qrX: state.qrX,
-      qrY: state.qrY,
-
-      nameWidth: state.nameWidth,
-      nameHeight: state.nameHeight,
-      nameX: state.nameX,
-      nameY: state.nameY,
-
-      regNumWidth: state.regNumWidth,
-      regNumHeight: state.regNumHeight,
-      regNumX: state.regNumX,
-      regNumY: state.regNumY,
-    })
-  }, [hydrated])
-
-  // ======================================================
-  // MOVE
-  // ======================================================
+  // ---------------- MOVE / RESIZE (draft only) ----------------
 
   const handleElementMove = useCallback(
     (id: BadgeElementId, position: BadgeElementPosition) => {
-      setDraftSettings((prev) => {
+      setDraft((prev) => {
         switch (id) {
           case 'qr':
-            return {
-              ...prev,
-              qrX: position.x,
-              qrY: position.y,
-            }
-
+            return { ...prev, qrX: position.x, qrY: position.y }
           case 'name':
-            return {
-              ...prev,
-              nameX: position.x,
-              nameY: position.y,
-            }
-
+            return { ...prev, nameX: position.x, nameY: position.y }
           case 'regNum':
-            return {
-              ...prev,
-              regNumX: position.x,
-              regNumY: position.y,
-            }
-
+            return { ...prev, regNumX: position.x, regNumY: position.y }
           default:
             return prev
         }
@@ -138,34 +89,23 @@ export default function QrSettingPage() {
     [],
   )
 
-  // ======================================================
-  // RESIZE
-  // ======================================================
-
   const handleElementResize = useCallback(
     (id: BadgeElementId, size: BoxSize) => {
-      setDraftSettings((prev) => {
+      setDraft((prev) => {
         switch (id) {
           case 'qr':
             return {
               ...prev,
               qrSize: Math.round((size.width + size.height) / 2),
             }
-
           case 'name':
-            return {
-              ...prev,
-              nameWidth: size.width,
-              nameHeight: size.height,
-            }
-
+            return { ...prev, nameWidth: size.width, nameHeight: size.height }
           case 'regNum':
             return {
               ...prev,
               regNumWidth: size.width,
               regNumHeight: size.height,
             }
-
           default:
             return prev
         }
@@ -174,142 +114,77 @@ export default function QrSettingPage() {
     [],
   )
 
-  // ======================================================
-  // DIMENSION CHANGE
-  //
-  // Option A:
-  // Preserve the existing arrangement and proportionally
-  // rescale it for the newly selected physical badge size.
-  // ======================================================
+  // ---------------- SAVE ----------------
+  // draft -> zustand -> localStorage, then verified by reading storage back.
 
-  const handleDimensionChange = useCallback(
-    (dimension: BadgeDimension) => {
-      setDraftSettings((prev) =>
-        rescaleLayoutForDimension(prev, dimension),
-      )
-    },
-    [],
-  )
-
-  // ======================================================
-  // PRINT
-  // ======================================================
-
-  const handlePrintView = useReactToPrint({
-    contentRef: printRef,
-    documentTitle: `Badge - ${previewRegNum || 'Test'}`,
-    pageStyle: `
-      @page {
-        size: ${draftSettings.badgeWidthIn}in ${draftSettings.badgeHeightIn}in;
-        margin: 0;
-      }
-
-      html,
-      body {
-        margin: 0;
-        padding: 0;
-      }
-
-      * {
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
-      }
-    `,
-  })
-
-  // ======================================================
-  // SAVE
-  //
-  // Draft -> Zustand -> localStorage
-  // ======================================================
-
-  const handleSave = async () => {
+  const handleSave = () => {
+    setSaving(true)
     try {
-      setSaving(true)
+      const stored = saveSettings(draft)
+      setDraft(stored)
 
-      settings.setSettings(draftSettings)
-
-      await new Promise((resolve) => setTimeout(resolve, 400))
-
-      toast.success('Badge layout settings saved successfully')
+      if (isLayoutPersisted(stored)) {
+        toast.success(
+          'Badge layout saved. It will be used for every badge printed in this browser.',
+        )
+      } else {
+        toast.error(
+          'Could not write to browser storage (private window or storage disabled?). Layout is NOT saved.',
+        )
+      }
     } finally {
       setSaving(false)
     }
   }
 
-  // ======================================================
-  // RESET
-  //
-  // Reset is intentionally persisted.
-  //
-  // This guarantees:
-  //
-  // Reset
-  //   ↓
-  // Default layout
-  //   ↓
-  // localStorage = default
-  //   ↓
-  // Hard refresh
-  //   ↓
-  // Default layout
-  // ======================================================
+  // ---------------- RESET / DISCARD ----------------
 
   const handleReset = () => {
-    try {
-      setResetting(true)
-
-      // Reset the persisted Zustand store.
-      settings.resetSettings()
-
-      // Reset the editor draft as well.
-      setDraftSettings({
-        ...defaultBadgePrintSettings,
-      })
-
-      // Fully reset the editor interaction state.
-      setEditorInstanceKey((key) => key + 1)
-
-      toast.success('Badge layout reset to default')
-    } finally {
-      setResetting(false)
-    }
+    setDraft({ ...defaultBadgePrintSettings })
+    toast.info('Default layout loaded — click Save to keep it.')
   }
 
-  // ======================================================
-  // PREVIEW DATA
-  // ======================================================
+  const handleDiscard = () => {
+    setDraft(savedLayout)
+    toast.info('Changes discarded.')
+  }
+
+  // ---------------- TEST PRINT ----------------
+  // Prints the draft using the SAME BadgePrintLayout the print page uses,
+  // so a test print is exactly what attendees will get (no border).
+
+  const printTestBadge = useReactToPrint({
+    contentRef: testPrintRef,
+    documentTitle: `Badge - ${previewRegNum || 'Test'}`,
+    pageStyle: BADGE_PRINT_PAGE_STYLE,
+  })
+
+  const handleTestPrint = async () => {
+    await waitForBadgeReady()
+    void printTestBadge()
+  }
 
   const previewAttendee = {
-    _id: 'preview',
     regNum: previewRegNum,
     prefix: previewPrefix,
     name: previewName,
-    email: '',
-    mobile: '',
-    badgeProfileName: 'Organizer Committee',
-    badgePrinted: false,
-    printCount: 0,
   }
+
+  const controlsDisabled = !hydrated || !draftReady
 
   return (
     <div className="w-full p-4 md:p-6">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold md:text-3xl">
-          Badge Layout Settings
-        </h1>
-
+        <h1 className="text-2xl font-bold md:text-3xl">Badge Layout Settings</h1>
         <p className="text-sm text-muted-foreground">
-          Pick a badge size, then drag the QR code, name, and registration
-          number anywhere on the badge. Drag a corner to resize.
+          Fixed 4 × 6 inch badge. Drag the QR code, name and registration number
+          anywhere on the badge; drag a corner to resize. Click Save once — the
+          layout stays in this browser until its local storage is cleared.
         </p>
       </div>
 
       <div className="space-y-6">
-        {/* ============================================
-            1. PREVIEW DATA
-        ============================================ */}
-
+        {/* PREVIEW DATA */}
         <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
           <div className="bg-sky-800 px-4 py-3">
             <h2 className="font-semibold text-white">Preview Data</h2>
@@ -318,59 +193,56 @@ export default function QrSettingPage() {
           <div className="grid gap-4 p-4 md:grid-cols-3">
             <div>
               <label className="text-sm font-medium">Prefix</label>
-
               <input
                 value={previewPrefix}
-                onChange={(event) => setPreviewPrefix(event.target.value)}
+                onChange={(e) => setPreviewPrefix(e.target.value)}
                 className="mt-1 w-full rounded-md border px-3 py-2"
               />
             </div>
 
             <div>
               <label className="text-sm font-medium">Name</label>
-
               <input
                 value={previewName}
-                onChange={(event) => setPreviewName(event.target.value)}
+                onChange={(e) => setPreviewName(e.target.value)}
                 className="mt-1 w-full rounded-md border px-3 py-2"
               />
             </div>
 
             <div>
-              <label className="text-sm font-medium">
-                Registration Number
-              </label>
-
+              <label className="text-sm font-medium">Registration Number</label>
               <input
                 value={previewRegNum}
-                onChange={(event) => setPreviewRegNum(event.target.value)}
+                onChange={(e) => setPreviewRegNum(e.target.value)}
                 className="mt-1 w-full rounded-md border px-3 py-2"
               />
             </div>
           </div>
         </div>
 
-        {/* ============================================
-            2. VISUAL BADGE EDITOR
-        ============================================ */}
-
+        {/* VISUAL EDITOR */}
         <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
-          <div className="bg-sky-800 px-4 py-3">
-            <h2 className="font-semibold text-white">
-              Visual Badge Editor
-            </h2>
+          <div className="flex items-center justify-between bg-sky-800 px-4 py-3">
+            <h2 className="font-semibold text-white">Visual Badge Editor</h2>
+
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                isDirty
+                  ? 'bg-amber-300 text-amber-950'
+                  : 'bg-emerald-200 text-emerald-900'
+              }`}
+            >
+              {isDirty ? 'Unsaved changes' : 'All changes saved'}
+            </span>
           </div>
 
           <div className="flex flex-col items-center gap-3 p-4 sm:p-6">
-            {hydrated ? (
+            {!controlsDisabled ? (
               <BadgeEditor
-                key={editorInstanceKey}
                 attendee={previewAttendee}
-                settings={draftSettings}
+                settings={draft}
                 onElementMove={handleElementMove}
                 onElementResize={handleElementResize}
-                onDimensionChange={handleDimensionChange}
-                printRef={printRef}
               />
             ) : (
               <div className="flex min-h-[300px] w-full items-center justify-center">
@@ -381,35 +253,39 @@ export default function QrSettingPage() {
             )}
 
             <p className="text-xs font-medium text-muted-foreground">
-              {draftSettings.badgeWidthIn} × {draftSettings.badgeHeightIn}{' '}
-              inch badge
+              4 × 6 inch badge
             </p>
           </div>
 
-          {/* ============================================
-              3. ACTION BUTTONS
-          ============================================ */}
-
+          {/* ACTIONS */}
           <div className="flex flex-wrap items-center justify-center gap-3 border-t bg-slate-50 p-4">
             <button
               onClick={handleSave}
-              disabled={saving || !hydrated}
+              disabled={saving || controlsDisabled || !isDirty}
               className="rounded-md bg-sky-800 px-6 py-3 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
               {saving ? 'Saving...' : 'Save Badge Setting'}
             </button>
 
             <button
-              onClick={handleReset}
-              disabled={resetting || !hydrated}
+              onClick={handleDiscard}
+              disabled={controlsDisabled || !isDirty}
               className="rounded-md border bg-white px-6 py-3 font-medium disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {resetting ? 'Resetting...' : 'Reset to Default'}
+              Discard Changes
             </button>
 
             <button
-              onClick={() => handlePrintView()}
-              disabled={!hydrated}
+              onClick={handleReset}
+              disabled={controlsDisabled}
+              className="rounded-md border bg-white px-6 py-3 font-medium disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Reset to Default
+            </button>
+
+            <button
+              onClick={() => void handleTestPrint()}
+              disabled={controlsDisabled}
               className="rounded-md bg-green-600 px-6 py-3 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
               Print Test Badge
@@ -417,6 +293,25 @@ export default function QrSettingPage() {
           </div>
         </div>
       </div>
+
+      {/* Hidden print target — identical to what the print page prints. */}
+      {!controlsDisabled && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: '-10000px',
+            top: 0,
+            pointerEvents: 'none',
+          }}
+        >
+          <BadgePrintLayout
+            ref={testPrintRef}
+            attendee={previewAttendee}
+            settings={draft}
+          />
+        </div>
+      )}
     </div>
   )
 }

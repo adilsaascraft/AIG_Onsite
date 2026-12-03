@@ -1,9 +1,8 @@
 /**
- * Types for the interactive badge editor.
+ * Types for the badge layout editor / printer.
  *
- * Additive to (not a replacement for) `BadgePrintSettings` in
- * `store/badgePrintStore.ts`, which remains the source of truth for
- * persisted layout values.
+ * The badge is a fixed 4 x 6 inch physical badge (standard for medical
+ * conferences), so there is no "dimension" type any more.
  */
 
 export type BadgeElementId = 'qr' | 'name' | 'regNum'
@@ -18,9 +17,25 @@ export interface BoxSize {
   height: number
 }
 
-/** A selectable physical badge size, e.g. { widthIn: 4, heightIn: 6 }. */
-export interface BadgeDimension {
-  widthIn: number
-  heightIn: number
-  label: string
+/**
+ * Persisted layout of the three printable elements.
+ * Positions are the element CENTER, measured in CSS px from the badge center.
+ */
+export interface BadgePrintLayoutValues {
+  // QR — square
+  qrSize: number
+  qrX: number
+  qrY: number
+
+  // Name — resizable box, font auto-fits inside it
+  nameWidth: number
+  nameHeight: number
+  nameX: number
+  nameY: number
+
+  // Registration number — resizable box
+  regNumWidth: number
+  regNumHeight: number
+  regNumX: number
+  regNumY: number
 }

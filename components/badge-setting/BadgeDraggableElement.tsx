@@ -271,11 +271,14 @@ export function BadgeDraggableElement({
   const showActiveChrome =
     isMoving || isResizing || isActive
 
-  const border = showActiveChrome
+  // Chrome is drawn with `outline` (not `border`) so it never takes space
+  // from the content box: the text box is exactly the saved size, which is
+  // what makes the editor, preview and printed badge identical.
+  const outline = showActiveChrome
     ? '2px dashed #0284c7'
     : isHovered
       ? '2px dotted #7dd3fc'
-      : '2px solid transparent'
+      : 'none'
 
   return (
     <div
@@ -304,15 +307,8 @@ export function BadgeDraggableElement({
         touchAction: 'none',
         userSelect: 'none',
 
-        // Transparent border when idle prevents layout shifts
-        // when the hover border appears.
-        border,
-
-        outline: showActiveChrome
-          ? '2px solid #0284c7'
-          : 'none',
-
-        outlineOffset: 2,
+        outline,
+        outlineOffset: 0,
         borderRadius: 4,
         zIndex: isMoving || isResizing ? 30 : 20,
       }}

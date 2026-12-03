@@ -43,16 +43,6 @@ export function SearchResults({
               #{row.regNum}
             </span>
 
-            <span
-              className="rounded-md px-2.5 py-1 text-xs font-semibold text-white"
-              style={{
-                backgroundColor: getCategoryColor(
-                  row.badgeProfileName
-                ),
-              }}
-            >
-              {row.badgeProfileName}
-            </span>
           </div>
 
           <div className="grid gap-2 md:grid-cols-3">
@@ -84,6 +74,16 @@ export function SearchResults({
             </div>
           </div>
         </div>
+
+        <div className="flex shrink-0 flex-col items-stretch gap-2 lg:items-end">
+          <span
+            className="rounded-lg px-4 py-1.5 text-center text-base font-bold text-white shadow-sm sm:text-lg"
+            style={{
+              backgroundColor: getCategoryColor(row.badgeProfileName),
+            }}
+          >
+            {row.badgeProfileName}
+          </span>
 
         <button
           disabled={printingId === row._id}
@@ -117,6 +117,7 @@ export function SearchResults({
               ? 'Re-Print Badge'
               : 'Print Badge'}
         </button>
+        </div>
       </div>
     </div>
   ))}

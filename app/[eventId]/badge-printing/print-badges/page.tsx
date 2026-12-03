@@ -1,30 +1,34 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useReactToPrint } from 'react-to-print'
 import { Info, Printer } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 
 import { apiClient } from '@/lib/apiClient'
 
 import { SearchBar } from '@/components/SearchBar'
 import { SearchResults } from '@/components/SearchResults'
-import { BadgeEditor } from '@/components/badge-setting/BadgeEditor'
-
-import type {
-  BadgeDimension,
-  BadgeElementId,
-  BadgeElementPosition,
-  BoxSize,
-} from '@/types/badgeLayout'
 import { BadgePreview } from '@/components/BadgePreview'
+import { BadgePrintLayout } from '@/components/badge-setting/BadgePrintLayout'
 
-import { useBadgePrintStore } from '@/store/badgePrintStore'
+import {
+  selectLayout,
+  useBadgePrintStore,
+  useBadgeSettingsHydrated,
+} from '@/store/badgePrintStore'
+import { BADGE_PRINT_PAGE_STYLE, waitForBadgeReady } from '@/lib/badgePrint'
 
 import type { BadgeRecord } from '@/types/badgePrinting'
-import type { BadgePrintLayoutValues } from '@/store/badgePrintStore'
-
 import { getCategoryColor } from '@/lib/categoryColors'
+
+interface PrintJob {
+  attendee: BadgeRecord
+  id: number
+}
+
+const RECENT_PRINTS_KEY = 'recentPrints'
 
 export default function BadgePrintPage() {
   const [search, setSearch] = useState('')
@@ -33,138 +37,29 @@ export default function BadgePrintPage() {
   const [recentPrints, setRecentPrints] = useState<
     (BadgeRecord & { printedAt: string })[]
   >([])
+  const recentLoadedRef = useRef(false)
 
   const [printingId, setPrintingId] = useState<string | null>(null)
-
   const [attendees, setAttendees] = useState<BadgeRecord[]>([])
-
   const [selectedAttendee, setSelectedAttendee] = useState<BadgeRecord | null>(
     null,
   )
 
   /**
-   * Attendee waiting for the print process.
-   *
-   * We deliberately do NOT call react-to-print immediately after
-   * setSelectedAttendee().
-   *
-   * Flow:
-   *
-   * 1. Update attendee
-   * 2. Render BadgePrintLayout
-   * 3. Let useAutoFitFontSize measure the text
-   * 4. Wait for browser fonts
-   * 5. Force layout/reflow
-   * 6. Open print dialog
+   * The badge currently mounted in the hidden print target. A new job
+   * (new id) is created for every print, and printing starts only after
+   * the badge has rendered and its text has been auto-fitted.
    */
-  const [pendingPrintAttendee, setPendingPrintAttendee] =
-    useState<BadgeRecord | null>(null)
+  const [printJob, setPrintJob] = useState<PrintJob | null>(null)
+  const printJobCounter = useRef(0)
+  const isPrintingRef = useRef(false)
 
   // ======================================================
-  // BADGE SETTINGS
-  //
-  // IMPORTANT:
-  // Read individual Zustand properties instead of:
-  //
-  //   useBadgePrintStore((state) => ({ ... }))
-  //
-  // This avoids the getSnapshot caching problem.
+  // SAVED BADGE LAYOUT (persisted in localStorage)
   // ======================================================
 
-  const badgeWidthIn = useBadgePrintStore((state) => state.badgeWidthIn)
-
-  const badgeHeightIn = useBadgePrintStore((state) => state.badgeHeightIn)
-
-  const qrSize = useBadgePrintStore((state) => state.qrSize)
-
-  const qrX = useBadgePrintStore((state) => state.qrX)
-
-  const qrY = useBadgePrintStore((state) => state.qrY)
-
-  const nameWidth = useBadgePrintStore((state) => state.nameWidth)
-
-  const nameHeight = useBadgePrintStore((state) => state.nameHeight)
-
-  const nameX = useBadgePrintStore((state) => state.nameX)
-
-  const nameY = useBadgePrintStore((state) => state.nameY)
-
-  const regNumWidth = useBadgePrintStore((state) => state.regNumWidth)
-
-  const regNumHeight = useBadgePrintStore((state) => state.regNumHeight)
-
-  const regNumX = useBadgePrintStore((state) => state.regNumX)
-
-  const regNumY = useBadgePrintStore((state) => state.regNumY)
-
-  const handlePrintElementMove = useCallback(
-    (_id: BadgeElementId, _position: BadgeElementPosition) => {
-      // Intentionally empty.
-      // The print-only BadgeEditor is not interactive.
-    },
-    [],
-  )
-
-  const handlePrintElementResize = useCallback(
-    (_id: BadgeElementId, _size: BoxSize) => {
-      // Intentionally empty.
-      // The print-only BadgeEditor is not interactive.
-    },
-    [],
-  )
-
-  const handlePrintDimensionChange = useCallback(
-    (_dimension: BadgeDimension) => {
-      // Intentionally empty.
-      // The print-only BadgeEditor uses the already-saved dimension.
-    },
-    [],
-  )
-
-  /**
-   * Stable settings object.
-   *
-   * This is the exact shape consumed by BadgePreview and
-   * BadgePrintLayout.
-   */
-  const badgeSettings = useMemo<BadgePrintLayoutValues>(
-    () => ({
-      badgeWidthIn,
-      badgeHeightIn,
-
-      qrSize,
-      qrX,
-      qrY,
-
-      nameWidth,
-      nameHeight,
-      nameX,
-      nameY,
-
-      regNumWidth,
-      regNumHeight,
-      regNumX,
-      regNumY,
-    }),
-    [
-      badgeWidthIn,
-      badgeHeightIn,
-
-      qrSize,
-      qrX,
-      qrY,
-
-      nameWidth,
-      nameHeight,
-      nameX,
-      nameY,
-
-      regNumWidth,
-      regNumHeight,
-      regNumX,
-      regNumY,
-    ],
-  )
+  const hydrated = useBadgeSettingsHydrated()
+  const badgeSettings = useBadgePrintStore(useShallow(selectLayout))
 
   // ======================================================
   // REFS
@@ -172,187 +67,86 @@ export default function BadgePrintPage() {
 
   const scannerRef = useRef<HTMLInputElement>(null)
 
-  /**
-   * This points directly to the actual badge element.
-   *
-   * It must remain in the DOM because BadgePrintLayout uses
-   * useAutoFitFontSize(), which needs real layout measurements.
-   */
+  /** The actual badge element that is sent to the printer. */
   const printRef = useRef<HTMLDivElement>(null)
 
   // ======================================================
-  // LOAD RECENT PRINTS
+  // RECENT PRINTS (localStorage)
   // ======================================================
 
   useEffect(() => {
     try {
-      const stored = localStorage.getItem('recentPrints')
-
-      if (stored) {
-        setRecentPrints(JSON.parse(stored))
-      }
+      const stored = localStorage.getItem(RECENT_PRINTS_KEY)
+      if (stored) setRecentPrints(JSON.parse(stored))
     } catch (error) {
       console.error('Failed to load recent prints', error)
     }
+    recentLoadedRef.current = true
   }, [])
 
-  // ======================================================
-  // SAVE RECENT PRINTS
-  // ======================================================
-
   useEffect(() => {
+    if (!recentLoadedRef.current) return
     try {
-      localStorage.setItem('recentPrints', JSON.stringify(recentPrints))
+      localStorage.setItem(RECENT_PRINTS_KEY, JSON.stringify(recentPrints))
     } catch (error) {
       console.error('Failed to save recent prints', error)
     }
   }, [recentPrints])
 
   // ======================================================
-  // PRINT
+  // PRINT (4 x 6 in, zero margin, no border)
   // ======================================================
 
-  const handlePrintView = useReactToPrint({
+  const triggerPrint = useReactToPrint({
     contentRef: printRef,
-
     documentTitle: 'Badge',
-
-    /**
-     * The physical printed page follows the saved badge
-     * dimensions.
-     */
-    pageStyle: `
-      @page {
-        size: ${badgeWidthIn}in ${badgeHeightIn}in;
-        margin: 0;
-      }
-
-      html,
-      body {
-        margin: 0 !important;
-        padding: 0 !important;
-        width: ${badgeWidthIn}in !important;
-        height: ${badgeHeightIn}in !important;
-        overflow: hidden !important;
-      }
-
-      body {
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-      }
-
-      * {
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-      }
-    `,
+    pageStyle: BADGE_PRINT_PAGE_STYLE,
+    onAfterPrint: () => {
+      isPrintingRef.current = false
+    },
+    onPrintError: () => {
+      isPrintingRef.current = false
+    },
   })
 
-  // ======================================================
-  // PRINT AFTER THE BADGE IS FULLY READY
-  // ======================================================
+  // Keep latest function in a ref so the effect below does not re-run
+  // (and potentially double print) when its identity changes.
+  const triggerPrintRef = useRef(triggerPrint)
+  useEffect(() => {
+    triggerPrintRef.current = triggerPrint
+  }, [triggerPrint])
 
   useEffect(() => {
-    if (!pendingPrintAttendee) {
-      return
-    }
+    if (!printJob) return
 
     let cancelled = false
 
-    const prepareAndPrint = async () => {
-      /**
-       * Wait until browser fonts are ready.
-       *
-       * This is particularly important because the font-fit
-       * calculation depends on actual rendered text dimensions.
-       */
-      if (document.fonts?.ready) {
-        try {
-          await document.fonts.ready
-        } catch {
-          // Font readiness failure should not prevent printing.
-        }
-      }
-
-      /**
-       * Give React/browser enough time to:
-       *
-       * - commit the selected attendee
-       * - run layout effects
-       * - calculate auto-fit font sizes
-       * - perform the resulting layout
-       */
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            resolve()
-          })
-        })
-      })
-
-      if (cancelled) {
-        return
-      }
-
-      const printElement = printRef.current
-
-      if (!printElement) {
-        toast.error('Badge print layout is not ready')
-        setPendingPrintAttendee(null)
-        return
-      }
-
-      /**
-       * Force the browser to calculate the final layout before
-       * react-to-print clones the print DOM.
-       */
-      void printElement.offsetWidth
-      void printElement.offsetHeight
-      void printElement.scrollWidth
-      void printElement.scrollHeight
-
-      /**
-       * One final frame after forced layout.
-       *
-       * This prevents the print clone from capturing an earlier
-       * font/layout state.
-       */
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          resolve()
-        })
-      })
-
-      if (cancelled) {
-        return
-      }
+    const run = async () => {
+      await waitForBadgeReady()
+      if (cancelled) return
 
       if (!printRef.current) {
         toast.error('Badge print layout is not ready')
-        setPendingPrintAttendee(null)
+        isPrintingRef.current = false
         return
       }
 
-      handlePrintView()
-
-      setPendingPrintAttendee(null)
+      void triggerPrintRef.current()
     }
 
-    void prepareAndPrint()
+    void run()
 
     return () => {
       cancelled = true
     }
-  }, [pendingPrintAttendee, handlePrintView])
+  }, [printJob])
 
   // ======================================================
   // SEARCH
   // ======================================================
 
   const handleSearch = useCallback(async () => {
-    if (!search.trim()) {
-      return
-    }
+    if (!search.trim()) return
 
     try {
       setLoading(true)
@@ -366,28 +160,20 @@ export default function BadgePrintPage() {
       if (!data.success || !data.data?.length) {
         setAttendees([])
         setSelectedAttendee(null)
-
         toast.error('No attendee found')
-
         return
       }
 
       setAttendees(data.data)
-    } catch (error: any) {
-      toast.error(error?.message || 'Search failed')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Search failed')
     } finally {
       setLoading(false)
     }
   }, [search])
 
-  // ======================================================
-  // DEBOUNCED SEARCH
-  // ======================================================
-
   useEffect(() => {
-    if (search.trim().length < 3) {
-      return
-    }
+    if (search.trim().length < 3) return
 
     const timer = setTimeout(() => {
       void handleSearch()
@@ -396,25 +182,79 @@ export default function BadgePrintPage() {
     return () => clearTimeout(timer)
   }, [search, handleSearch])
 
-  // ======================================================
-  // CLEAR RESULTS
-  // ======================================================
-
   useEffect(() => {
     if (!search.trim()) {
       setAttendees([])
       setSelectedAttendee(null)
-      setPendingPrintAttendee(null)
     }
   }, [search])
-
-  // ======================================================
-  // AUTO FOCUS
-  // ======================================================
 
   useEffect(() => {
     scannerRef.current?.focus()
   }, [])
+
+  // ======================================================
+  // PRINT BADGE
+  // ======================================================
+
+  const handlePrint = useCallback(
+    async (attendee: BadgeRecord) => {
+      if (!hydrated) {
+        toast.error('Badge settings are still loading. Try again.')
+        return
+      }
+
+      // Guards against double clicks / scanner double-fires.
+      if (isPrintingRef.current) return
+      isPrintingRef.current = true
+
+      try {
+        setPrintingId(attendee._id)
+
+        const data = await apiClient(
+          `${process.env.NEXT_PUBLIC_API_URL}/api/onsite/badges/print/${attendee._id}`,
+          { method: 'PUT' },
+        )
+
+        if (!data.success) {
+          toast.error(data.message || 'Print failed')
+          isPrintingRef.current = false
+          return
+        }
+
+        const printedAt = new Date().toISOString()
+
+        const updatedAttendee: BadgeRecord = {
+          ...attendee,
+          badgePrinted: true,
+          printCount: attendee.printCount + 1,
+          lastPrintedAt: printedAt,
+        }
+
+        setAttendees((prev) =>
+          prev.map((row) => (row._id === attendee._id ? updatedAttendee : row)),
+        )
+        setSelectedAttendee(updatedAttendee)
+
+        // Mount this attendee in the print target; the effect prints it
+        // once rendered. isPrintingRef is released in onAfterPrint.
+        printJobCounter.current += 1
+        setPrintJob({ attendee: updatedAttendee, id: printJobCounter.current })
+
+        setRecentPrints((prev) =>
+          [{ ...updatedAttendee, printedAt }, ...prev].slice(0, 3),
+        )
+
+        toast.success('Badge ready to print')
+      } catch (error) {
+        isPrintingRef.current = false
+        toast.error(error instanceof Error ? error.message : 'Print failed')
+      } finally {
+        setPrintingId(null)
+      }
+    },
+    [hydrated],
+  )
 
   // ======================================================
   // CTRL + P
@@ -424,105 +264,16 @@ export default function BadgePrintPage() {
     const listener = (event: KeyboardEvent) => {
       if (event.ctrlKey && event.key.toLowerCase() === 'p') {
         event.preventDefault()
-
-        if (selectedAttendee) {
-          void handlePrint(selectedAttendee)
-        }
+        if (selectedAttendee) void handlePrint(selectedAttendee)
       }
     }
 
     window.addEventListener('keydown', listener)
-
-    return () => {
-      window.removeEventListener('keydown', listener)
-    }
-  }, [selectedAttendee])
-
-  // ======================================================
-  // PRINT BADGE
-  // ======================================================
-
-  const handlePrint = async (attendee: BadgeRecord) => {
-    try {
-      setPrintingId(attendee._id)
-
-      /**
-       * Tell backend that this badge is being printed.
-       */
-      const data = await apiClient(
-        `${process.env.NEXT_PUBLIC_API_URL}/api/onsite/badges/print/${attendee._id}`,
-        {
-          method: 'PUT',
-        },
-      )
-
-      if (!data.success) {
-        toast.error(data.message || 'Print failed')
-
-        return
-      }
-
-      // ==================================================
-      // CREATE UPDATED ATTENDEE
-      // ==================================================
-
-      const printedAt = new Date().toISOString()
-
-      const updatedAttendee: BadgeRecord = {
-        ...attendee,
-        badgePrinted: true,
-        printCount: attendee.printCount + 1,
-        lastPrintedAt: printedAt,
-      }
-
-      // ==================================================
-      // UPDATE SEARCH RESULTS
-      // ==================================================
-
-      setAttendees((prev) =>
-        prev.map((row) => (row._id === attendee._id ? updatedAttendee : row)),
-      )
-
-      // ==================================================
-      // IMPORTANT
-      //
-      // Do NOT call handlePrintView() here.
-      //
-      // First render the attendee into BadgePrintLayout.
-      // The effect above will print after the badge is ready.
-      // ==================================================
-
-      setSelectedAttendee(updatedAttendee)
-      setPendingPrintAttendee(updatedAttendee)
-
-      // ==================================================
-      // RECENT PRINTS
-      // ==================================================
-
-      setRecentPrints((prev) =>
-        [
-          {
-            ...updatedAttendee,
-            printedAt,
-          },
-          ...prev,
-        ].slice(0, 3),
-      )
-
-      toast.success('Badge ready to print')
-    } catch (error: any) {
-      toast.error(error?.message || 'Print failed')
-    } finally {
-      setPrintingId(null)
-    }
-  }
+    return () => window.removeEventListener('keydown', listener)
+  }, [selectedAttendee, handlePrint])
 
   return (
     <div className="container mx-auto max-w-7xl space-y-5 p-4 md:p-6">
-      {/* ======================================================
-          HEADER
-      ====================================================== */}
-
       <div>
         <h1 className="text-2xl font-bold md:text-3xl">Badge Printing</h1>
 
@@ -530,10 +281,6 @@ export default function BadgePrintPage() {
           Search by Reg No, Mobile, Email or Name
         </p>
       </div>
-
-      {/* ======================================================
-          SEARCH
-      ====================================================== */}
 
       <SearchBar
         ref={scannerRef}
@@ -543,20 +290,12 @@ export default function BadgePrintPage() {
         onChange={setSearch}
       />
 
-      {/* ======================================================
-          RESULTS
-      ====================================================== */}
-
       <SearchResults
         rows={attendees}
         printingId={printingId}
         onSelect={setSelectedAttendee}
         onPrint={handlePrint}
       />
-
-      {/* ======================================================
-          OPERATOR GUIDE + RECENT PRINTS
-      ====================================================== */}
 
       {!selectedAttendee && (
         <div className="grid gap-5 lg:grid-cols-2">
@@ -738,52 +477,29 @@ export default function BadgePrintPage() {
         </div>
       )}
 
-      {/* ======================================================
-          LIVE PREVIEW
-          
-          This is your already-working preview.
-          
-          DO NOT change its rendering.
-      ====================================================== */}
-
-      {selectedAttendee && (
+      {selectedAttendee && hydrated && (
         <div className="flex justify-center">
           <BadgePreview attendee={selectedAttendee} settings={badgeSettings} />
         </div>
       )}
 
-      {/* ======================================================
-          ACTUAL PRINT TARGET
-          
-          IMPORTANT:
-          
-          The wrapper is NOT display:none.
-          
-          BadgePrintLayout remains measurable so
-          useAutoFitFontSize() can calculate the exact font size.
-          
-          It is moved far outside the visible viewport instead.
-      ====================================================== */}
-
-      {selectedAttendee && (
+      {/* Hidden print target: real 4 x 6 in badge, no border / shadow.
+          Not display:none, so text auto-fit can measure it. */}
+      {printJob && hydrated && (
         <div
           aria-hidden="true"
           style={{
             position: 'fixed',
             left: '-10000px',
             top: 0,
-            width: `${badgeSettings.badgeWidthIn}in`,
-            overflow: 'visible',
             pointerEvents: 'none',
           }}
         >
-          <BadgeEditor
-            attendee={selectedAttendee}
+          <BadgePrintLayout
+            key={printJob.id}
+            ref={printRef}
+            attendee={printJob.attendee}
             settings={badgeSettings}
-            onElementMove={handlePrintElementMove}
-            onElementResize={handlePrintElementResize}
-            onDimensionChange={handlePrintDimensionChange}
-            printRef={printRef}
           />
         </div>
       )}
